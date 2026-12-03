@@ -1,0 +1,59 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # force-push the previews branch from main
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: System packages
+        run: |
+          sudo apt-get update -q
+          # OCP/VTK runtime libs, rsvg-convert for PNG previews
+          sudo apt-get install -y -q --no-install-recommends \
+            libgl1 libegl1 libglu1-mesa libxrender1 librsvg2-bin
+
+      - run: uv sync --locked
+      - run: uv run pytest
+      - run: uv run holddown-build
+
+      - name: PNG previews
+        run: |
+          for f in out/*.svg; do
+            rsvg-convert --zoom 2 --background-color white -o "${f%.svg}.png" "$f"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: out
+          path: out/
+          if-no-files-found: error
+
+      - name: Publish previews branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/scripts/previews.py out site "$GITHUB_REPOSITORY" "$GITHUB_SHA" holddown-H5-H7
+          cd site
+          git init -q -b previews
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Previews for $GITHUB_SHA"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" previews
